@@ -118,6 +118,7 @@ jobs:
         working-directory: openWRT
         run: |
           cp "$GITHUB_WORKSPACE/.config" .config
+          cp -a "$GITHUB_WORKSPACE/package/luci-theme-naoki66" package/
           make defconfig
           grep -Fx 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi=y' .config
           git fetch --no-tags https://github.com/immortalwrt/immortalwrt.git master
