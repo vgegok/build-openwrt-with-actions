@@ -107,7 +107,8 @@ jobs:
               if patch.endswith(old_context):
                   footer.write_text(patch[:-len(old_context)] + ' </footer>\n </main>\n </div>\n')
           PY
-
+          printf '%s\n' 'src-git honk https://github.com/kenzok8/openwrt-honk.git^c01a072c2067cef50510b6ef149059a4ef33b1f2' \
+          >> feeds.conf.default
           ./scripts/feeds update -a
           bash scripts/apply-feed-patches.sh
           ./scripts/feeds install -a
