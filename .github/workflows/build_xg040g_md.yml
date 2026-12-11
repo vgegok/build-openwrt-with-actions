@@ -4,7 +4,7 @@ name: 🚀 Build XG-040G0MD
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 defaults:
   run:
@@ -116,6 +116,7 @@ jobs:
           bash scripts/select-feed-providers.sh
 
       - name: Configure Nokia XG-040G-MD
+        id: effective_config
         working-directory: openWRT
         run: |
           cp "$GITHUB_WORKSPACE/.config" .config
@@ -127,6 +128,76 @@ jobs:
           UPSTREAM_COMMIT="$(git rev-parse --short=8 "$upstream_base")" \
             bash scripts/set-build-version.sh .config
           bash scripts/check-distfeeds.sh
+
+      - name: Back up effective build config to main
+        continue-on-error: true
+        env: &build_config_backup_env
+          GH_TOKEN: ${{ github.token }}
+        run: &save_build_config |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          api = os.environ['GITHUB_API_URL']
+          run_id = os.environ['GITHUB_RUN_ID']
+          attempt = os.environ['GITHUB_RUN_ATTEMPT']
+          name = f'xg040g-md-{run_id}-{attempt}.config'
+          endpoint = f'/repos/{repo}/contents/{name}'
+          config = Path('openWRT/.config').read_bytes()
+          blob_sha = hashlib.sha1(f'blob {len(config)}\0'.encode() + config).hexdigest()
+          headers = {
+              'Authorization': f"Bearer {os.environ['GH_TOKEN']}",
+              'Accept': 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+              'X-GitHub-Api-Version': '2022-11-28',
+          }
+
+          def request(method, path, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(api + path, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  return json.load(response)
+
+          for delay in (0, 1, 2, 4):
+              time.sleep(delay)
+              try:
+                  try:
+                      current = request('GET', f'{endpoint}?ref=main')
+                  except urllib.error.HTTPError as error:
+                      if error.code != 404:
+                          raise
+                      current = None
+                  if current and current['sha'] == blob_sha:
+                      print(f'Config backup is current: {name}')
+                      break
+                  payload = {
+                      'branch': 'main',
+                      'message': f'Back up XG-040G-MD config for run {run_id}, attempt {attempt}',
+                      'content': base64.b64encode(config).decode(),
+                  }
+                  if current:
+                      payload['sha'] = current['sha']
+                  request('PUT', endpoint, payload)
+              except urllib.error.HTTPError as error:
+                  if error.code not in (409, 429, 500, 502, 503, 504) or delay == 4:
+                      raise
+              except (urllib.error.URLError, TimeoutError):
+                  if delay == 4:
+                      raise
+              else:
+                  url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/blob/main/{name}"
+                  with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as summary:
+                      summary.write(f'### Build configuration\n\n[{name}]({url})\n')
+                  print(f'Config backed up: {url}')
+                  break
+          PY
 
       - name: Download build sources
         working-directory: openWRT
@@ -155,6 +226,11 @@ jobs:
             openWRT/bin/targets/airoha/an7581/*.manifest
             openWRT/bin/targets/airoha/an7581/sha256sums
             openWRT/bin/targets/airoha/an7581/*.buildinfo
+
+      - name: Refresh config backup if it changed during the build
+        if: ${{ !cancelled() && steps.effective_config.outcome == 'success' }}
+        env: *build_config_backup_env
+        run: *save_build_config
 
       - name: Report disk usage
         if: always()
