@@ -1,0 +1,144 @@
+name: Build XG-040G0MD
+
+'on':
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          df -hT / /var/lib/dpkg
+          df -i / /var/lib/dpkg
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang gcc g++ binutils bzip2 gawk gettext git \
+            libncurses-dev libssl-dev python3 python3-setuptools rsync unzip \
+            wget xsltproc zlib1g-dev file which perl sed make zstd
+          sudo apt-get clean
+
+      # Run after APT and before checkout. The action mounts a new filesystem at the workspace.
+      - name: Allocate build disk space
+        uses: easimon/maximize-build-space@c28619d8999a147d5e09c1199f84ff6af6ad5794 # master
+        with:
+          root-reserve-mb: '4096'
+          swap-size-mb: '1024'
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Check out build configuration
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check out ImmortalWrt
+        uses: actions/checkout@v6
+        with:
+          repository: naoki66/ImmortalWrt-for-Gemtek-brightspeed
+          ref: master
+          path: openWRT
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare feeds
+        working-directory: openWRT
+        env:
+          FEED_PATCHES_STRICT: '1'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # Keep Argon aligned with the two patch contexts below.
+          feed_config = Path('feeds.conf.default')
+          argon = 'src-git --directory=luci-theme-argon argon https://github.com/jerrykuku/luci-theme-argon.git'
+          feed_config.write_text(feed_config.read_text().replace(
+              argon + '\n', argon + '^18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d\n', 1
+          ))
+
+          # Rebase naoki66's original Argon default settings and login footer patches.
+          root = Path('patches/feeds/argon')
+          defaults = root / 'root/etc/config/argon/100-luci-theme-argon-defaults.patch'
+          if defaults.is_file():
+              patch = defaults.read_text()
+              if '@@ -1,12 +1,12 @@\n' in patch and patch.endswith("+\toption login_style 'centered'\n"):
+                  patch = patch.replace('@@ -1,12 +1,12 @@\n', '@@ -1,14 +1,14 @@\n', 1)
+                  defaults.write_text(patch + " \toption main_background '0'\n \toption main_glass '1'\n")
+
+          footer = root / 'ucode/template/themes/argon/100-footer-show-model-version.patch'
+          old_context = ' </footer>\n </div>\n </div>\n'
+          if footer.is_file():
+              patch = footer.read_text()
+              if patch.endswith(old_context):
+                  footer.write_text(patch[:-len(old_context)] + ' </footer>\n </main>\n </div>\n')
+          PY
+
+          ./scripts/feeds update -a
+          bash scripts/apply-feed-patches.sh
+          ./scripts/feeds install -a
+          bash scripts/fix-stale-golang-host.sh
+          bash scripts/select-feed-providers.sh
+
+      - name: Configure Nokia XG-040G-MD
+        working-directory: openWRT
+        run: |
+          cp "$GITHUB_WORKSPACE/.config" .config
+          make defconfig
+          grep -Fx 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi=y' .config
+          git fetch --no-tags https://github.com/immortalwrt/immortalwrt.git master
+          upstream_base=$(git merge-base HEAD FETCH_HEAD)
+          UPSTREAM_COMMIT="$(git rev-parse --short=8 "$upstream_base")" \
+            bash scripts/set-build-version.sh .config
+          bash scripts/check-distfeeds.sh
+
+      - name: Download build sources
+        working-directory: openWRT
+        run: make download -j"$(nproc)" BUILD_LOG=1 2>&1 | tee download.log
+
+      - name: Build firmware
+        working-directory: openWRT
+        run: make -j2 world BUILD_LOG=1 2>&1 | tee build.log
+
+      - name: Verify firmware image
+        working-directory: openWRT
+        run: |
+          bash scripts/check-firmware-artifacts.sh \
+            --config .config --directory bin/targets/airoha/an7581
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: immortalwrt-xg040g-md
+          if-no-files-found: error
+          path: |
+            openWRT/bin/targets/airoha/an7581/*-nokia_xg-040g-md-ubi-*.itb
+            openWRT/bin/targets/airoha/an7581/*.manifest
+            openWRT/bin/targets/airoha/an7581/sha256sums
+            openWRT/bin/targets/airoha/an7581/*.buildinfo
+
+      - name: Report disk usage
+        if: always()
+        run: |
+          df -hT / /var/lib/dpkg "$GITHUB_WORKSPACE"
+          df -i / /var/lib/dpkg "$GITHUB_WORKSPACE"
+
+      - name: Upload build failure logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: xg040g-md-build-logs
+          if-no-files-found: ignore
+          path: |
+            openWRT/download.log
+            openWRT/build.log
+            openWRT/logs/
