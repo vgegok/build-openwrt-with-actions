@@ -1,4 +1,4 @@
-name: 🚀 Build XG-040G0MD
+name: Build XG-040G0MD
 
 'on':
   workflow_dispatch:
@@ -50,6 +50,31 @@ jobs:
           path: openWRT
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Fix Airoha PPE debugfs build
+        working-directory: openWRT
+        run: |
+          patch_dir=target/linux/airoha/patches-6.18
+          original_patch="$patch_dir/9999-15-net-airoha-report-unsupported-ppe-flow-stats.patch"
+          if [[ ! -f "$original_patch" ]] ||
+             [[ "$(git hash-object "$original_patch")" != ef0241e9aee751eec03d89e4a83914b6082f0b2f ]]; then
+            exit 0
+          fi
+
+          cat > "$patch_dir/9999-99-local-net-airoha-declare-ppe-flow-stats-helper.patch" <<'PATCH'
+          --- a/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+          +++ b/drivers/net/ethernet/airoha/airoha_ppe_debugfs.c
+          @@ -36,7 +36,9 @@
+           	if (dest_port)
+           		seq_printf(m, ":%d", *dest_port);
+           }
+           
+          +static bool airoha_ppe_flow_stats_available(struct airoha_ppe *ppe);
+          +
+           static int airoha_ppe_debugfs_foe_show(struct seq_file *m, void *private,
+           				       bool bind)
+           {
+          PATCH
 
       - name: Prepare feeds
         working-directory: openWRT
