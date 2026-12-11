@@ -132,7 +132,10 @@ jobs:
 
       - name: Build firmware
         working-directory: openWRT
-        run: make -j2 world BUILD_LOG=1 2>&1 | tee build.log
+        run: |
+          build_jobs=$(nproc)
+          echo "Building firmware with $build_jobs parallel jobs"
+          make -j"$build_jobs" world BUILD_LOG=1 2>&1 | tee build.log
 
       - name: Verify firmware image
         working-directory: openWRT
