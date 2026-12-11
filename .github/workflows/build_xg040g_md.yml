@@ -1,4 +1,4 @@
-name: Build XG-040G0MD
+name: 🚀 Build XG-040G0MD
 
 'on':
   workflow_dispatch:
