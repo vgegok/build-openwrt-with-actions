@@ -125,7 +125,8 @@ jobs:
           grep -Fx 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi=y' .config
           git fetch --no-tags https://github.com/immortalwrt/immortalwrt.git master
           upstream_base=$(git merge-base HEAD FETCH_HEAD)
-          UPSTREAM_COMMIT="$(git rev-parse --short=8 "$upstream_base")" \
+          VERSION_DIST="ImmortalWrt XG-040G-MD" \
+            UPSTREAM_COMMIT="$(git rev-parse --short=8 "$upstream_base")" \
             bash scripts/set-build-version.sh .config
           bash scripts/check-distfeeds.sh
 
