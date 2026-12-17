@@ -82,14 +82,22 @@ jobs:
           FEED_PATCHES_STRICT: '1'
         run: |
           python3 - <<'PY'
+          import re
           from pathlib import Path
 
-          # Keep Argon aligned with the two patch contexts below.
           feed_config = Path('feeds.conf.default')
+          feeds = feed_config.read_text()
+          # Keep Argon aligned with the two patch contexts below.
           argon = 'src-git --directory=luci-theme-argon argon https://github.com/jerrykuku/luci-theme-argon.git'
-          feed_config.write_text(feed_config.read_text().replace(
+          feeds = feeds.replace(
               argon + '\n', argon + '^18aebbe2a76f1047a8fd5d1ff26bf7c0e7eb834d\n', 1
-          ))
+          )
+          feeds = re.sub(
+              r'^src-\S+(?:[ \t]+--\S+)*[ \t]+(?:honk|gecoosac)[ \t]+[^\n]*(?:\n|$)',
+              '', feeds, flags=re.MULTILINE,
+          )
+          gecoosac = 'src-git gecoosac https://github.com/laipeng668/luci-app-gecoosac.git^2c406733bac34d1ee554aa103f6a76c1b535e0a6'
+          feed_config.write_text(feeds.rstrip('\n') + '\n' + gecoosac + '\n')
 
           # Rebase naoki66's original Argon default settings and login footer patches.
           root = Path('patches/feeds/argon')
@@ -107,8 +115,6 @@ jobs:
               if patch.endswith(old_context):
                   footer.write_text(patch[:-len(old_context)] + ' </footer>\n </main>\n </div>\n')
           PY
-          printf '%s\n' 'src-git honk https://github.com/kenzok8/openwrt-honk.git^c01a072c2067cef50510b6ef149059a4ef33b1f2' \
-          >> feeds.conf.default
           ./scripts/feeds update -a
 
           # Backport OpenWrt packages #31426 until the ImmortalWrt feed includes it.
@@ -139,14 +145,68 @@ jobs:
           bash scripts/fix-stale-golang-host.sh
           bash scripts/select-feed-providers.sh
 
+      - name: Customize XG LuCI menus
+        working-directory: openWRT
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          def update_menu(package, name, update):
+              menu_file = Path(package) / f'root/usr/share/luci/menu.d/{name}.json'
+              menu = json.loads(menu_file.read_text())
+              update(menu)
+              menu_file.write_text(json.dumps(menu, ensure_ascii=False, indent='\t') + '\n')
+
+          def move_samba(menu):
+              menu['admin/services/samba4'] = menu.pop('admin/nas/samba4')
+
+          def move_onu(menu):
+              menu['admin/onu']['order'] = 55
+
+          update_menu('feeds/luci/applications/luci-app-samba4', 'luci-app-samba4', move_samba)
+          update_menu('feeds/onu_config/luci-app-onu', 'luci-app-onu', move_onu)
+
+          translation_file = Path('feeds/gecoosac/luci-app-gecoosac/po/zh_Hans/gecoosac.po')
+          translations = translation_file.read_text()
+          menu_title = 'msgid "Gecoos AC"\nmsgstr "集客AC控制器"'
+          if menu_title not in translations:
+              raise SystemExit(f'Menu title translation not found in {translation_file}')
+          translation_file.write_text(
+              translations.replace(menu_title, 'msgid "Gecoos AC"\nmsgstr "集客AC"', 1)
+          )
+          PY
+
       - name: Configure Nokia XG-040G-MD
         id: effective_config
         working-directory: openWRT
         run: |
-          cp "$GITHUB_WORKSPACE/.config" .config
           cp -a "$GITHUB_WORKSPACE/package/luci-theme-naoki66" package/
+          sed -E \
+            -e '/^(# )?CONFIG_FEED_honk(=| )/d' \
+            -e '/^(# )?CONFIG_PACKAGE_(honk|luci-app-honk|luci-i18n-honk-[^ =]+)(=| )/d' \
+            -e '/^(# )?CONFIG_PACKAGE_(gecoosac|luci-app-gecoosac|luci-i18n-gecoosac-zh-cn)(=| )/d' \
+            "$GITHUB_WORKSPACE/.config" > .config
+          cat >> .config <<'CONFIG'
+
+          # CONFIG_PACKAGE_honk is not set
+          # CONFIG_PACKAGE_luci-app-honk is not set
+          CONFIG_PACKAGE_gecoosac=y
+          CONFIG_PACKAGE_luci-app-gecoosac=y
+          CONFIG_PACKAGE_luci-i18n-gecoosac-zh-cn=y
+          CONFIG
           make defconfig
           grep -Fx 'CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi=y' .config
+          for package in gecoosac luci-app-gecoosac luci-i18n-gecoosac-zh-cn; do
+            if ! grep -Fx "CONFIG_PACKAGE_${package}=y" .config; then
+              echo "::error::${package} was not selected after make defconfig"
+              exit 1
+            fi
+          done
+          if grep -Eq '^CONFIG_PACKAGE_(honk|luci-app-honk|luci-i18n-honk-[^=]+)=[ym]$' .config; then
+            echo '::error::Honk is still selected after make defconfig'
+            exit 1
+          fi
           git fetch --no-tags https://github.com/immortalwrt/immortalwrt.git master
           upstream_base=$(git merge-base HEAD FETCH_HEAD)
           VERSION_DIST="ImmortalWrt XG-040G-MD" \
@@ -240,8 +300,18 @@ jobs:
         run: |
           bash scripts/check-firmware-artifacts.sh \
             --config .config --directory bin/targets/airoha/an7581
-          ttyd_packages=$(grep -hE '^ttyd - .+$' \
-            bin/targets/airoha/an7581/*-nokia_xg-040g-md-ubi.manifest)
+          manifests=(bin/targets/airoha/an7581/*-nokia_xg-040g-md-ubi.manifest)
+          for package in gecoosac luci-app-gecoosac luci-i18n-gecoosac-zh-cn; do
+            if ! grep -hE "^${package} - .+$" "${manifests[@]}"; then
+              echo "::error::${package} is missing from the firmware manifest"
+              exit 1
+            fi
+          done
+          if grep -Eq '^(honk|luci-app-honk|luci-i18n-honk-[^ ]+) - ' "${manifests[@]}"; then
+            echo '::error::Firmware manifest contains Honk'
+            exit 1
+          fi
+          ttyd_packages=$(grep -hE '^ttyd - .+$' "${manifests[@]}")
           printf 'Firmware package: %s\n' "$ttyd_packages"
           if grep -Fxq 'ttyd - 1.7.7-r1' <<< "$ttyd_packages"; then
             echo '::error::Firmware contains the unfixed ttyd 1.7.7-r1 package'
