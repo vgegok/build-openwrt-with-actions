@@ -85,7 +85,10 @@ jobs:
           import re
           from pathlib import Path
 
-          feed_config = Path('feeds.conf.default')
+          # Use the same feeds file as scripts/feeds.
+          feed_config = Path('feeds.conf')
+          if not feed_config.is_file():
+              feed_config = Path('feeds.conf.default')
           feeds = feed_config.read_text()
           # Keep Argon aligned with the two patch contexts below.
           argon = 'src-git --directory=luci-theme-argon argon https://github.com/jerrykuku/luci-theme-argon.git'
