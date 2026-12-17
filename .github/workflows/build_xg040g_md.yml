@@ -140,6 +140,10 @@ jobs:
             echo 'Applied the ttyd fix for libwebsockets 5.1'
           fi
 
+          if grep -Fxq 'PKG_RELEASE:=2' "$ttyd_dir/Makefile" &&
+             test -s "$ttyd_dir/patches/110-run-libuv-loop-directly.patch"; then
+            rm -f patches/feeds/packages/utils/ttyd/100-use-repo-patch-dir.patch
+          fi
           bash scripts/apply-feed-patches.sh
           ./scripts/feeds install -a
           bash scripts/fix-stale-golang-host.sh
